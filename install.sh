@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-command installer for 3x-ui-wdtt Linux amd64 releases.
+# One-command installer for WDTT Linux amd64 releases.
 set -Eeuo pipefail
 
 REPOSITORY="ildarmaga/wdtt"
@@ -88,7 +88,7 @@ tar -xzf "$ARCHIVE" -C "$tmp/unpack"
 payload="$tmp/unpack"
 [[ -x "$payload/x-ui" && -x "$payload/xray-linux-amd64" && -x "$payload/x-ui-wdtt" && -s "$payload/geoip.dat" && -s "$payload/geosite.dat" ]] || fail 'archive is missing required panel, menu, Xray, or geo data files'
 
-# Refuse to take over an unrelated existing service. Existing 3x-ui installs
+# Refuse to take over an unrelated existing service. Existing panel installs
 # are upgraded in place: database, settings, certificates and custom geo data
 # are retained; only the two executables are atomically replaced.
 if [[ -e "$INSTALL_ROOT/x-ui" && ! -f "$INSTALL_ROOT/.wdtt-managed-install" ]]; then
@@ -137,7 +137,7 @@ printf '%s\n' "$REPOSITORY" >"$INSTALL_ROOT/.wdtt-managed-install"
 
 cat >/etc/systemd/system/x-ui.service <<UNIT
 [Unit]
-Description=3x-ui-wdtt panel
+Description=WDTT panel
 After=network-online.target
 Wants=network-online.target
 
@@ -169,4 +169,4 @@ fi
 unset provided_github_token
 trap - EXIT
 rm -rf "$tmp"
-echo "Installed 3x-ui-wdtt at $INSTALL_ROOT; service: systemctl status $SERVICE_NAME"
+echo "Installed WDTT at $INSTALL_ROOT; service: systemctl status $SERVICE_NAME"
