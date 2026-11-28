@@ -8,6 +8,33 @@ SERVICE_NAME="x-ui"
 ARCHIVE=""
 VERSION="${XUI_VERSION:-latest}"
 ADOPT_EXISTING=0
+# Match the environment file the panel loads so an existing custom database
+# also prevents first-install credentials from being applied to it.
+db_folder=${XUI_DB_FOLDER:-/etc/x-ui}
+db_type=${XUI_DB_TYPE:-sqlite}
+if [[ -z ${XUI_DB_FOLDER:-} || -z ${XUI_DB_TYPE:-} ]]; then
+  for env_file in /etc/default/x-ui /etc/conf.d/x-ui /etc/sysconfig/x-ui; do
+    [[ -f $env_file ]] || continue
+    while IFS= read -r env_line || [[ -n $env_line ]]; do
+      env_line=${env_line#"${env_line%%[![:space:]]*}"}
+      case "$env_line" in
+        XUI_DB_FOLDER=*)
+          if [[ -z ${XUI_DB_FOLDER:-} ]]; then db_folder=${env_line#*=}; db_folder=${db_folder%\"}; db_folder=${db_folder#\"}; db_folder=${db_folder%\'}; db_folder=${db_folder#\'}; fi ;;
+        XUI_DB_TYPE=*)
+          if [[ -z ${XUI_DB_TYPE:-} ]]; then db_type=${env_line#*=}; db_type=${db_type%\"}; db_type=${db_type#\"}; db_type=${db_type%\'}; db_type=${db_type#\'}; fi ;;
+      esac
+    done <"$env_file"
+    break
+  done
+fi
+if [[ $db_folder != /* ]]; then db_folder="$INSTALL_ROOT/$db_folder"; fi
+# Configure credentials only when this is a genuinely clean SQLite install.
+# Capture this before the service creates its database.
+FIRST_INSTALL=0
+db_type_lower=${db_type,,}
+if [[ ! -e "$db_folder/x-ui.db" && ! -e "$INSTALL_ROOT/.wdtt-managed-install" && ! -e "$INSTALL_ROOT/x-ui" && $db_type_lower != postgres && $db_type_lower != postgresql && $db_type_lower != pg ]]; then
+  FIRST_INSTALL=1
+fi
 usage() { echo "Usage: install.sh [--archive FILE] [VERSION|latest]"; }
 while (($#)); do
   case "$1" in
@@ -155,8 +182,43 @@ WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
 systemctl enable "$SERVICE_NAME" >/dev/null
+if [[ $FIRST_INSTALL -eq 1 ]]; then
+  # Ask on the controlling terminal so piped installers keep their stdin and
+  # an SSH command without a TTY safely receives generated credentials.
+  random_hex() { od -An -N24 -tx1 /dev/urandom | tr -d ' \n'; }
+  panel_username="wdtt-$(random_hex | cut -c1-8)"
+  panel_password="$(random_hex)"
+  panel_base_path="/$(random_hex | cut -c1-24)/"
+  if exec {tty_fd}<>/dev/tty 2>/dev/null; then
+    printf 'Panel login (Enter keeps generated value): ' >&"$tty_fd"
+    if IFS= read -r entered_username <&"$tty_fd" && [[ -n $entered_username ]]; then panel_username=$entered_username; fi
+    printf 'Panel password (Enter keeps generated value): ' >&"$tty_fd"
+    if IFS= read -rs entered_password <&"$tty_fd"; then printf '\n' >&"$tty_fd"; [[ -z $entered_password ]] || panel_password=$entered_password; fi
+    exec {tty_fd}>&-
+  fi
+  (cd "$INSTALL_ROOT" && ./x-ui setting -username "$panel_username" -password "$panel_password" -webBasePath "$panel_base_path") >/dev/null || fail 'could not configure first-install panel login and base path'
+  panel_settings=$(cd "$INSTALL_ROOT" && ./x-ui setting -show) || fail 'could not verify first-install panel settings'
+  configured_base_path=$(awk -F': ' '$1 == "webBasePath" {print $2; exit}' <<<"$panel_settings")
+  [[ $configured_base_path == "$panel_base_path" ]] || fail 'first-install panel base path was not saved'
+  if grep -Eq '^hasDefaultCredential: true$' <<<"$panel_settings"; then fail 'first-install panel credentials were not changed from defaults'; fi
+  panel_port=$(awk -F': ' '$1 == "port" {print $2; exit}' <<<"$panel_settings")
+  [[ $panel_port =~ ^[0-9]+$ ]] || fail 'could not read configured panel port'
+fi
 systemctl restart "$SERVICE_NAME"
 systemctl is-active --quiet "$SERVICE_NAME" || fail 'service did not remain active after restart; previous installation restored'
+if [[ $FIRST_INSTALL -eq 1 ]]; then
+  server_ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1; i<=NF; i++) if ($i == "src") {print $(i+1); exit}}')
+  [[ -n $server_ip ]] || server_ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+  [[ -n $server_ip ]] || server_ip='server-ip'
+  [[ $server_ip != *:* ]] || server_ip="[$server_ip]"
+  credentials_file=/root/wdtt-install-credentials.txt
+  (umask 077; printf 'Username: %s\nPassword: %s\n' "$panel_username" "$panel_password" >"$credentials_file")
+  chown root:root "$credentials_file"
+  chmod 0600 "$credentials_file"
+  echo "First-install credentials saved to $credentials_file (root-only, mode 0600)."
+  echo "Panel URL: http://${server_ip}:${panel_port}${panel_base_path}"
+  unset panel_username panel_password entered_username entered_password
+fi
 # Persist only a token supplied for this successful install. Existing stored
 # credentials may be used for downloads, but are never rewritten implicitly.
 if [[ -n $provided_github_token ]]; then
